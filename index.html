@@ -2,7 +2,15 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0e14" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="ChronoCube" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <title>ChronoCube 3D — Interactive Rubik's Cube & LBL Solver</title>
     <meta name="description" content="Standalone Three.js interactive 3D Rubik's Cube with direct raycast slice dragging, speedcubing timer, and a state-based 7-step Layer-by-Layer solver." />
     <meta property="og:title" content="ChronoCube 3D — Interactive Rubik's Cube & LBL Solver" />
@@ -52,6 +60,7 @@
         padding: 0;
         width: 100%;
         height: 100%;
+        height: 100dvh;
         overflow: hidden;
         background: radial-gradient(circle at 50% 44%, #171e2d 0%, #0b0e14 68%, #07090d 100%);
         color: var(--text-primary);
@@ -79,9 +88,9 @@
       /* Top HUD */
       .hud-top {
         position: fixed;
-        top: 16px;
-        left: 16px;
-        right: 16px;
+        top: max(16px, env(safe-area-inset-top));
+        left: max(16px, env(safe-area-inset-left));
+        right: max(16px, env(safe-area-inset-right));
         z-index: 10;
         display: flex;
         align-items: flex-start;
@@ -100,7 +109,14 @@
         display: flex;
         flex-direction: column;
         gap: 4px;
-        max-width: 380px;
+        max-width: 390px;
+      }
+
+      .brand-top-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
       }
 
       .brand-title {
@@ -112,6 +128,44 @@
         margin: 0;
         line-height: 1.2;
         white-space: nowrap;
+      }
+
+      .pwa-install-btn {
+        appearance: none;
+        border: 1px solid rgba(96, 165, 250, 0.45);
+        background: rgba(59, 130, 246, 0.18);
+        color: #bfdbfe;
+        font-family: var(--font-sans);
+        font-size: 11.5px;
+        font-weight: 600;
+        padding: 4px 10px;
+        border-radius: 8px;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+      }
+
+      .pwa-install-btn:hover {
+        background: rgba(59, 130, 246, 0.32);
+        border-color: rgba(147, 197, 253, 0.72);
+        color: #ffffff;
+      }
+
+      .pwa-install-btn.hidden,
+      .offline-banner.hidden {
+        display: none;
+      }
+
+      .offline-banner {
+        font-size: 11px;
+        line-height: 1.35;
+        color: #fcd34d;
+        background: rgba(245, 158, 11, 0.12);
+        border: 1px solid rgba(245, 158, 11, 0.35);
+        border-radius: 8px;
+        padding: 4px 8px;
+        margin-top: 2px;
       }
 
       .brand-hint {
@@ -205,11 +259,11 @@
       /* Bottom Control Dock */
       .dock-wrapper {
         position: fixed;
-        bottom: 16px;
+        bottom: max(16px, env(safe-area-inset-bottom));
         left: 50%;
         transform: translateX(-50%);
         z-index: 10;
-        width: min(920px, calc(100vw - 24px));
+        width: min(920px, calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -422,10 +476,10 @@
       /* Right-side Learning Guide Card */
       .learn-panel {
         position: fixed;
-        top: 112px;
-        right: 16px;
+        top: calc(100px + env(safe-area-inset-top));
+        right: max(16px, env(safe-area-inset-right));
         width: 348px;
-        max-height: calc(100vh - 266px);
+        max-height: calc(100dvh - 266px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
         z-index: 12;
         background: rgba(15, 20, 29, 0.90);
         border: 1px solid var(--border-hairline);
@@ -640,9 +694,9 @@
         .hud-top {
           flex-direction: column;
           align-items: stretch;
-          top: 10px;
-          left: 10px;
-          right: 10px;
+          top: max(10px, env(safe-area-inset-top));
+          left: max(10px, env(safe-area-inset-left));
+          right: max(10px, env(safe-area-inset-right));
           gap: 8px;
         }
 
@@ -672,8 +726,8 @@
         }
 
         .dock-wrapper {
-          bottom: 10px;
-          width: calc(100vw - 20px);
+          bottom: max(10px, env(safe-area-inset-bottom));
+          width: calc(100vw - 20px - env(safe-area-inset-left) - env(safe-area-inset-right));
         }
 
         .control-dock {
@@ -697,9 +751,9 @@
 
         .learn-panel {
           top: auto;
-          bottom: 268px;
-          left: 10px;
-          right: 10px;
+          bottom: calc(268px + env(safe-area-inset-bottom));
+          left: max(10px, env(safe-area-inset-left));
+          right: max(10px, env(safe-area-inset-right));
           width: auto;
           max-height: 215px;
         }
@@ -776,7 +830,7 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: 16px;
+        padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
       }
 
       .custom-modal-backdrop.hidden {
@@ -785,7 +839,7 @@
 
       .custom-modal {
         width: min(760px, 100%);
-        max-height: calc(100vh - 32px);
+        max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
         background: #101521;
         border: 1px solid var(--border-strong);
         border-radius: 18px;
@@ -793,6 +847,25 @@
         display: flex;
         flex-direction: column;
         overflow: hidden;
+      }
+
+      .ios-install-modal {
+        width: min(440px, 100%);
+      }
+
+      .ios-install-steps {
+        margin: 0;
+        padding-left: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--text-secondary);
+      }
+
+      .ios-install-steps strong {
+        color: var(--text-primary);
       }
 
       .custom-modal-header {
@@ -1119,8 +1192,12 @@
 
     <header class="hud-top">
       <section class="brand-panel" aria-label="Application title and controls">
-        <h1 class="brand-title">ChronoCube 3D</h1>
+        <div class="brand-top-row">
+          <h1 class="brand-title">ChronoCube 3D</h1>
+          <button id="pwaInstallBtn" class="pwa-install-btn hidden" type="button" aria-label="Instaliraj aplikaciju na uređaj">Instaliraj</button>
+        </div>
         <p class="brand-hint">Drag a cube face to twist a slice · Drag background to orbit · Keys U D L R F B (+Shift) · Z Undo</p>
+        <div id="offlineBanner" class="offline-banner hidden" role="status" aria-live="polite">Offline režim — 3D kocka, tajmer i vodič rade lokalno</div>
       </section>
 
       <section id="telemetryPanel" class="telemetry-panel" aria-label="Speedcubing timer and solver status">
@@ -1198,7 +1275,9 @@
                   <p class="photo-hint">Fotografiši ugao gde se vide gornja, prednja i desna strana (isti ugao kao 3D kocka).</p>
                   <div class="photo-btn-row">
                     <input id="photoInput1" type="file" accept="image/*" hidden />
-                    <button id="photoPickBtn1" class="btn btn-compact" type="button">Izaberi sliku 1</button>
+                    <input id="photoCamInput1" type="file" accept="image/*" capture="environment" hidden />
+                    <button id="photoCamBtn1" class="btn btn-primary btn-compact" type="button">Kamera</button>
+                    <button id="photoPickBtn1" class="btn btn-compact" type="button">Galerija</button>
                     <button id="photoClearBtn1" class="btn btn-compact" type="button" hidden>Ukloni</button>
                   </div>
                 </div>
@@ -1230,7 +1309,9 @@
                   <p class="photo-hint">Okreni kocku na suprotni ugao tako da se vide donja, zadnja i leva strana.</p>
                   <div class="photo-btn-row">
                     <input id="photoInput2" type="file" accept="image/*" hidden />
-                    <button id="photoPickBtn2" class="btn btn-compact" type="button">Izaberi sliku 2</button>
+                    <input id="photoCamInput2" type="file" accept="image/*" capture="environment" hidden />
+                    <button id="photoCamBtn2" class="btn btn-primary btn-compact" type="button">Kamera</button>
+                    <button id="photoPickBtn2" class="btn btn-compact" type="button">Galerija</button>
                     <button id="photoClearBtn2" class="btn btn-compact" type="button" hidden>Ukloni</button>
                   </div>
                 </div>
@@ -1258,6 +1339,26 @@
         <div class="custom-modal-footer">
           <button id="customCancelBtn" class="btn" type="button">Otkaži</button>
           <button id="applyCustomStateBtn" class="btn btn-solve" type="button">Primeni i pokreni Learn Mode</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="iosInstallModal" class="custom-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="iosInstallTitle">
+      <div class="custom-modal ios-install-modal">
+        <div class="custom-modal-header">
+          <h2 id="iosInstallTitle" class="custom-modal-title">Instalacija na iPhone / iPad</h2>
+          <button id="iosInstallCloseBtn" class="learn-close" type="button" aria-label="Zatvori uputstvo za instalaciju">Zatvori</button>
+        </div>
+        <div class="custom-modal-body">
+          <p class="custom-intro">Safari na iOS-u ne prikazuje automatski prompt za instalaciju, ali aplikaciju možete dodati na početni ekran za rad preko celog ekrana i offline pristup:</p>
+          <ol class="ios-install-steps">
+            <li>Dodirnite dugme <strong>Share</strong> (kvadrat sa strelicom nagore) u traci Safari pregledača.</li>
+            <li>Pomerite meni nadole i izaberite <strong>Add to Home Screen</strong> (Dodaj na početni ekran).</li>
+            <li>Dodirnite <strong>Add</strong> u gornjem desnom uglu — ChronoCube 3D će se pokretati kao samostalna aplikacija.</li>
+          </ol>
+        </div>
+        <div class="custom-modal-footer">
+          <button id="iosInstallOkBtn" class="btn btn-primary" type="button">Razumem</button>
         </div>
       </div>
     </div>
@@ -2872,14 +2973,25 @@
       const customValidationMsg = document.getElementById('customValidationMsg');
       const photoInput1 = document.getElementById('photoInput1');
       const photoInput2 = document.getElementById('photoInput2');
+      const photoCamInput1 = document.getElementById('photoCamInput1');
+      const photoCamInput2 = document.getElementById('photoCamInput2');
       const photoPickBtn1 = document.getElementById('photoPickBtn1');
       const photoPickBtn2 = document.getElementById('photoPickBtn2');
+      const photoCamBtn1 = document.getElementById('photoCamBtn1');
+      const photoCamBtn2 = document.getElementById('photoCamBtn2');
       const photoClearBtn1 = document.getElementById('photoClearBtn1');
       const photoClearBtn2 = document.getElementById('photoClearBtn2');
       const photoPreview1 = document.getElementById('photoPreview1');
       const photoPreview2 = document.getElementById('photoPreview2');
       const photoFaces1 = document.getElementById('photoFaces1');
       const photoFaces2 = document.getElementById('photoFaces2');
+
+      // PWA Install, Offline & Service Worker Refs
+      const pwaInstallBtn = document.getElementById('pwaInstallBtn');
+      const offlineBanner = document.getElementById('offlineBanner');
+      const iosInstallModal = document.getElementById('iosInstallModal');
+      const iosInstallCloseBtn = document.getElementById('iosInstallCloseBtn');
+      const iosInstallOkBtn = document.getElementById('iosInstallOkBtn');
 
       // 3D Target Cubie Highlight Cage for Learn Mode
       const highlightCage = new THREE.LineSegments(
@@ -3905,36 +4017,36 @@
 
       photoPickBtn1.addEventListener('click', () => photoInput1.click());
       photoPickBtn2.addEventListener('click', () => photoInput2.click());
+      photoCamBtn1.addEventListener('click', () => photoCamInput1.click());
+      photoCamBtn2.addEventListener('click', () => photoCamInput2.click());
 
-      photoInput1.addEventListener('change', async (e) => {
-        const file = e.target.files?.[0];
+      async function handlePhotoSelected(slot, file) {
         if (!file) return;
         try {
-          uploadedPhoto1 = await resizeImageToDataUrl(file);
-          photoPreview1.innerHTML = `<img src="${uploadedPhoto1}" alt="Slika 1 kocke" />`;
+          const dataUrl = await resizeImageToDataUrl(file);
+          if (slot === 1) {
+            uploadedPhoto1 = dataUrl;
+            photoPreview1.innerHTML = `<img src="${uploadedPhoto1}" alt="Slika 1 kocke" />`;
+          } else {
+            uploadedPhoto2 = dataUrl;
+            photoPreview2.innerHTML = `<img src="${uploadedPhoto2}" alt="Slika 2 kocke" />`;
+          }
           syncPhotoButtons();
         } catch (err) {
           customValidationMsg.className = 'custom-status err';
-          customValidationMsg.textContent = err.message;
+          customValidationMsg.textContent = err instanceof Error ? err.message : 'Greška pri učitavanju slike.';
         }
-      });
+      }
 
-      photoInput2.addEventListener('change', async (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        try {
-          uploadedPhoto2 = await resizeImageToDataUrl(file);
-          photoPreview2.innerHTML = `<img src="${uploadedPhoto2}" alt="Slika 2 kocke" />`;
-          syncPhotoButtons();
-        } catch (err) {
-          customValidationMsg.className = 'custom-status err';
-          customValidationMsg.textContent = err.message;
-        }
-      });
+      photoInput1.addEventListener('change', (e) => handlePhotoSelected(1, e.target.files?.[0]));
+      photoCamInput1.addEventListener('change', (e) => handlePhotoSelected(1, e.target.files?.[0]));
+      photoInput2.addEventListener('change', (e) => handlePhotoSelected(2, e.target.files?.[0]));
+      photoCamInput2.addEventListener('change', (e) => handlePhotoSelected(2, e.target.files?.[0]));
 
       photoClearBtn1.addEventListener('click', () => {
         uploadedPhoto1 = null;
         photoInput1.value = '';
+        photoCamInput1.value = '';
         photoPreview1.innerHTML = defaultPreviewSvg1;
         syncPhotoButtons();
       });
@@ -3942,6 +4054,7 @@
       photoClearBtn2.addEventListener('click', () => {
         uploadedPhoto2 = null;
         photoInput2.value = '';
+        photoCamInput2.value = '';
         photoPreview2.innerHTML = defaultPreviewSvg2;
         syncPhotoButtons();
       });
@@ -3959,6 +4072,11 @@
       });
 
       recognizeImagesBtn.addEventListener('click', async () => {
+        if (!navigator.onLine) {
+          customValidationMsg.className = 'custom-status err';
+          customValidationMsg.textContent = 'AI očitavanje sa slika zahteva internet vezu. U offline režimu obojite polja ručno na 2D mreži ispod.';
+          return;
+        }
         const images = [];
         if (uploadedPhoto1) {
           images.push({ slot: 'Slika 1', dataUrl: uploadedPhoto1, faces: photoFaces1.value.split(',') });
@@ -4032,6 +4150,10 @@
       });
 
       window.addEventListener('keydown', (e) => {
+        if (iosInstallOpen) {
+          if (e.key === 'Escape') setIosInstallOpen(false);
+          return;
+        }
         if (customModalOpen) {
           if (e.key === 'Escape') setCustomModalOpen(false);
           return;
@@ -4197,6 +4319,74 @@
         requestRender();
       });
 
+      // -----------------------------------------------------------------------
+      // PWA Install Prompt, iOS Fallback, Offline Banner & Service Worker
+      // -----------------------------------------------------------------------
+      let deferredInstallPrompt = null;
+      let iosInstallOpen = false;
+
+      function isStandaloneDisplay() {
+        return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+      }
+
+      function isIosDevice() {
+        return /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+      }
+
+      function setIosInstallOpen(open) {
+        iosInstallOpen = !!open;
+        iosInstallModal.classList.toggle('hidden', !iosInstallOpen);
+      }
+
+      function syncPwaInstallUi() {
+        const installed = isStandaloneDisplay();
+        const showBtn = !installed && (Boolean(deferredInstallPrompt) || isIosDevice());
+        pwaInstallBtn.classList.toggle('hidden', !showBtn);
+      }
+
+      function syncOfflineUi() {
+        offlineBanner.classList.toggle('hidden', navigator.onLine);
+      }
+
+      window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        deferredInstallPrompt = e;
+        syncPwaInstallUi();
+      });
+
+      window.addEventListener('appinstalled', () => {
+        deferredInstallPrompt = null;
+        setIosInstallOpen(false);
+        syncPwaInstallUi();
+      });
+
+      pwaInstallBtn.addEventListener('click', async () => {
+        if (deferredInstallPrompt) {
+          deferredInstallPrompt.prompt();
+          try {
+            await deferredInstallPrompt.userChoice;
+          } catch {}
+          deferredInstallPrompt = null;
+          syncPwaInstallUi();
+          return;
+        }
+        if (isIosDevice() && !isStandaloneDisplay()) {
+          setIosInstallOpen(true);
+        }
+      });
+
+      iosInstallCloseBtn.addEventListener('click', () => setIosInstallOpen(false));
+      iosInstallOkBtn.addEventListener('click', () => setIosInstallOpen(false));
+
+      window.addEventListener('online', syncOfflineUi);
+      window.addEventListener('offline', syncOfflineUi);
+
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('/sw.js').catch(() => {});
+        });
+      }
+
       // Expose state inspector for automated verification
       window.__CHRONOCUBE_DEBUG__ = {
         getState: () => ({
@@ -4213,7 +4403,10 @@
           learnStepIdx,
           learnMoveIdx,
           highlightVisible: highlightCage.visible,
-          customModalOpen
+          customModalOpen,
+          pwaInstalled: isStandaloneDisplay(),
+          canPromptInstall: Boolean(deferredInstallPrompt),
+          isOnline: navigator.onLine
         }),
         readFacelets: () => readFaceletsFromState(readLogicalStateFrom3D()),
         applyFacelets: (facelets) => {
@@ -4227,6 +4420,8 @@
       if (!isSoftwareGl) {
         renderer.compile(scene, camera);
       }
+      syncPwaInstallUi();
+      syncOfflineUi();
       syncUI();
       requestRender();
     </script>
