@@ -1,0 +1,433 @@
+import 'dotenv/config';
+import express from 'express';
+import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+
+export type ProviderId = 'gemini' | 'groq' | 'openrouter';
+export type RequestedProvider = 'auto' | ProviderId;
+
+const PROVIDER_ORDER: readonly ProviderId[] = ['gemini', 'groq', 'openrouter'];
+const VALID_COLORS = new Set(['W', 'Y', 'G', 'B', 'R', 'O']);
+const VALID_FACES = new Set(['U', 'D', 'F', 'B', 'R', 'L']);
+const DATA_URL_REGEX = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/i;
+
+const ENDPOINTS: Record<'groq' | 'openrouter', string> = {
+  groq: 'https://api.groq.com/openai/v1/chat/completions',
+  openrouter: 'https://openrouter.ai/api/v1/chat/completions',
+};
+
+const PROVIDER_LABELS: Record<ProviderId, string> = {
+  gemini: 'Gemini',
+  groq: 'Groq',
+  openrouter: 'OpenRouter',
+};
+
+export interface UploadedCubeImage {
+  slot: string;
+  dataUrl: string;
+  faces: string[];
+}
+
+export interface ProviderStatus {
+  id: ProviderId;
+  label: string;
+  model: string;
+  configured: boolean;
+}
+
+function getApiKey(provider: ProviderId): string {
+  if (provider === 'gemini') return (process.env.GEMINI_API_KEY || '').trim();
+  if (provider === 'groq') return (process.env.GROQ_API_KEY || '').trim();
+  return (process.env.OPENROUTER_API_KEY || '').trim();
+}
+
+function getDefaultModel(provider: ProviderId): string {
+  if (provider === 'gemini') {
+    return (process.env.GEMINI_MODEL || '').trim() || 'gemini-4-hydrogen';
+  }
+  if (provider === 'groq') {
+    return (process.env.GROQ_MODEL || '').trim() || 'meta-llama/llama-4-scout-17b-16e-instruct';
+  }
+  return (process.env.OPENROUTER_MODEL || '').trim() || 'google/gemini-2.5-flash';
+}
+
+function getDefaultProviderSetting(): RequestedProvider {
+  const raw = (process.env.AI_PROVIDER || 'auto').trim().toLowerCase();
+  if (raw === 'gemini' || raw === 'groq' || raw === 'openrouter') return raw;
+  return 'auto';
+}
+
+export function getProvidersStatus(): {
+  defaultProvider: RequestedProvider;
+  providers: ProviderStatus[];
+} {
+  return {
+    defaultProvider: getDefaultProviderSetting(),
+    providers: PROVIDER_ORDER.map((id) => ({
+      id,
+      label: PROVIDER_LABELS[id],
+      model: getDefaultModel(id),
+      configured: Boolean(getApiKey(id)),
+    })),
+  };
+}
+
+function parseDataUrl(dataUrl: string): { mimeType: string; data: string } | null {
+  if (typeof dataUrl !== 'string' || dataUrl.length > 15_000_000) return null;
+  const match = DATA_URL_REGEX.exec(dataUrl.trim());
+  if (!match) return null;
+  const mime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+  return { mimeType: mime, data: match[2] };
+}
+
+function buildFacePrompt(slot: string, faces: string[]): string {
+  const faceList = faces.join(', ');
+  if (faces.length === 3 && faces[0] === 'U' && faces[1] === 'F' && faces[2] === 'R') {
+    return [
+      `This image (${slot}) shows 3 faces of a 3x3x3 Rubik's Cube from an isometric top-front-right angle:`,
+      '- U (Top face): row-major order top-to-bottom (back edge to front edge), left-to-right (L side to R side). Row 2 (indices 6,7,8) touches the top edge of F; Col 2 (indices 2,5,8) touches the top edge of R.',
+      '- F (Front-left face in image): row-major order top-to-bottom (touching U at row 0), left-to-right (touching R at col 2).',
+      '- R (Front-right face in image): row-major order top-to-bottom (touching U at row 0), left-to-right (touching F at col 0, toward back at col 2).',
+      `Return ONLY valid JSON matching {"faces": {${faces.map((f) => `"${f}": ["W", ...]`).join(', ')}}, "notes": "..."} where each face array has exactly 9 single-letter color codes from ["W","Y","G","B","R","O"] (W=White, Y=Yellow, G=Green, B=Blue, R=Red, O=Orange).`,
+    ].join('\n');
+  }
+
+  if (faces.length === 3 && faces[0] === 'D' && faces[1] === 'B' && faces[2] === 'L') {
+    return [
+      `This image (${slot}) shows the remaining 3 faces of the same 3x3x3 Rubik's Cube (D=Bottom, B=Back, L=Left):`,
+      '- Look carefully at which face is on top vs front-left vs front-right in this photo.',
+      '- Return each face in its standard 3x3 row-major orientation (9 stickers, indices 0..8):',
+      '  * D (Bottom face when viewed directly): row 0 touches F, row 2 touches B, col 0 touches L, col 2 touches R.',
+      '  * B (Back face when viewed directly from behind): row 0 touches U, row 2 touches D, col 0 touches R, col 2 touches L.',
+      '  * L (Left face when viewed directly from the left): row 0 touches U, row 2 touches D, col 0 touches B, col 2 touches F.',
+      `Return ONLY valid JSON matching {"faces": {${faces.map((f) => `"${f}": ["W", ...]`).join(', ')}}, "notes": "..."} where each face array has exactly 9 single-letter color codes from ["W","Y","G","B","R","O"] (W=White, Y=Yellow, G=Green, B=Blue, R=Red, O=Orange).`,
+    ].join('\n');
+  }
+
+  return [
+    `This image (${slot}) shows faces [${faceList}] of a 3x3x3 Rubik's Cube.`,
+    'For each requested face, read its 3x3 grid in row-major order (9 stickers, top-to-bottom, left-to-right) using codes ["W","Y","G","B","R","O"] (W=White, Y=Yellow, G=Green, B=Blue, R=Red, O=Orange).',
+    `Return ONLY valid JSON matching {"faces": {${faces.map((f) => `"${f}": ["W", ...]`).join(', ')}}, "notes": "..."}.`,
+  ].join('\n');
+}
+
+const SYSTEM_PROMPT =
+  "You are a precision Rubik's cube computer vision parser. Carefully distinguish Orange (O) vs Red (R), White (W) vs Yellow (Y), and Green (G) vs Blue (B) accounting for shadows and reflections. Always output strict JSON with exactly 9 single-letter codes per requested face.";
+
+function extractJsonObject(raw: string): { faces?: Record<string, unknown[]>; notes?: string } {
+  let cleaned = raw.trim();
+  const fenceMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(cleaned);
+  if (fenceMatch) cleaned = fenceMatch[1].trim();
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    cleaned = cleaned.slice(firstBrace, lastBrace + 1);
+  }
+  return JSON.parse(cleaned) as { faces?: Record<string, unknown[]>; notes?: string };
+}
+
+function validateAndNormalizeFaces(
+  decoded: { faces?: Record<string, unknown[]>; notes?: string },
+  requestedFaces: string[]
+): { faces: Record<string, string[]>; notes: string } {
+  const outFaces: Record<string, string[]> = {};
+  for (const f of requestedFaces) {
+    const arr = decoded.faces?.[f];
+    if (!Array.isArray(arr) || arr.length !== 9) {
+      throw new Error(`Model nije očitao tačno 9 polja za stranu ${f}.`);
+    }
+    outFaces[f] = arr.map((c) => {
+      const upper = String(c || '').trim().toUpperCase()[0] || 'W';
+      return VALID_COLORS.has(upper) ? upper : 'W';
+    });
+  }
+  return { faces: outFaces, notes: typeof decoded.notes === 'string' ? decoded.notes.trim() : '' };
+}
+
+async function analyzeWithGemini(
+  apiKey: string,
+  model: string,
+  img: UploadedCubeImage,
+  requestedFaces: string[],
+  parsed: { mimeType: string; data: string }
+) {
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  const faceProperties: Record<string, object> = {};
+  for (const f of requestedFaces) {
+    faceProperties[f] = {
+      type: Type.ARRAY,
+      description: `9 sticker color codes (row-major 3x3) for face ${f}: W, Y, G, B, R, or O.`,
+      items: { type: Type.STRING },
+    };
+  }
+
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: parsed.mimeType,
+                data: parsed.data,
+              },
+            },
+            {
+              text: buildFacePrompt(img.slot, requestedFaces),
+            },
+          ],
+        },
+        config: {
+          systemInstruction: SYSTEM_PROMPT,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              faces: {
+                type: Type.OBJECT,
+                properties: faceProperties,
+                required: requestedFaces,
+              },
+              notes: {
+                type: Type.STRING,
+                description: 'Optional short warning in Serbian if lighting or angle caused uncertainty.',
+              },
+            },
+            required: ['faces'],
+          },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+      const decoded = extractJsonObject(response.text ?? '{}');
+      return validateAndNormalizeFaces(decoded, requestedFaces);
+    } catch (err: unknown) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const transient = /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand/i.test(msg);
+      if (!transient || attempt === 1) throw err;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+  throw lastErr;
+}
+
+async function callOpenAICompatibleVision(
+  provider: 'groq' | 'openrouter',
+  apiKey: string,
+  model: string,
+  img: UploadedCubeImage,
+  requestedFaces: string[]
+) {
+  const endpoint = ENDPOINTS[provider];
+  const extraHeaders: Record<string, string> =
+    provider === 'openrouter'
+      ? {
+          'HTTP-Referer':
+            process.env.APP_URL ||
+            (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : 'http://localhost:3000'),
+          'X-Title': 'ChronoCube 3D',
+        }
+      : {};
+
+  const messages = [
+    { role: 'system', content: SYSTEM_PROMPT },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: buildFacePrompt(img.slot, requestedFaces) },
+        { type: 'image_url', image_url: { url: img.dataUrl } },
+      ],
+    },
+  ];
+
+  const doPost = async (useJsonFormat: boolean) => {
+    const body: Record<string, unknown> = {
+      model,
+      messages,
+      temperature: 0.1,
+    };
+    if (useJsonFormat) {
+      body.response_format = { type: 'json_object' };
+    }
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        ...extraHeaders,
+      },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      const err = new Error(`(${res.status}) ${errText.slice(0, 260)}`) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const content = data?.choices?.[0]?.message?.content;
+    if (!content || typeof content !== 'string') {
+      throw new Error(`${PROVIDER_LABELS[provider]} nije vratio tekstualni odgovor.`);
+    }
+    const decoded = extractJsonObject(content);
+    return validateAndNormalizeFaces(decoded, requestedFaces);
+  };
+
+  try {
+    return await doPost(true);
+  } catch (err: unknown) {
+    const status = (err as { status?: number })?.status;
+    if (status === 400 && /response_format|json_object/i.test(err instanceof Error ? err.message : '')) {
+      return await doPost(false);
+    }
+    throw err;
+  }
+}
+
+async function runSingleProvider(
+  provider: ProviderId,
+  images: Array<{ img: UploadedCubeImage; requestedFaces: string[]; parsed: { mimeType: string; data: string } }>
+) {
+  const apiKey = getApiKey(provider);
+  if (!apiKey) {
+    throw new Error(`${PROVIDER_LABELS[provider]} API ključ nije podešen.`);
+  }
+  const model = getDefaultModel(provider);
+  const mergedFaces: Record<string, string[]> = {};
+  const notes: string[] = [];
+
+  const results = await Promise.all(
+    images.map(({ img, requestedFaces, parsed }) =>
+      provider === 'gemini'
+        ? analyzeWithGemini(apiKey, model, img, requestedFaces, parsed)
+        : callOpenAICompatibleVision(provider, apiKey, model, img, requestedFaces)
+    )
+  );
+
+  for (const r of results) {
+    Object.assign(mergedFaces, r.faces);
+    if (r.notes) notes.push(r.notes);
+  }
+
+  return {
+    faces: mergedFaces,
+    notes: notes.join(' ').trim(),
+    providerUsed: provider,
+    providerLabel: PROVIDER_LABELS[provider],
+    modelUsed: model,
+  };
+}
+
+function resolveAttemptOrder(requested: RequestedProvider): ProviderId[] {
+  const configured = PROVIDER_ORDER.filter((p) => Boolean(getApiKey(p)));
+  if (requested !== 'auto') {
+    return configured.includes(requested) ? [requested] : [];
+  }
+  const envPref = getDefaultProviderSetting();
+  if (envPref !== 'auto' && configured.includes(envPref)) {
+    return [envPref, ...configured.filter((p) => p !== envPref)];
+  }
+  return configured;
+}
+
+const app = express();
+app.use(express.json({ limit: '20mb' }));
+
+app.get('/api/ai-providers', (_req, res) => {
+  res.json(getProvidersStatus());
+});
+
+app.post('/api/cube/recognize', async (req, res) => {
+  try {
+    const body = req.body as { provider?: unknown; images?: UploadedCubeImage[] };
+    const rawProvider = typeof body?.provider === 'string' ? body.provider.trim().toLowerCase() : 'auto';
+    const requestedProvider: RequestedProvider =
+      rawProvider === 'gemini' || rawProvider === 'groq' || rawProvider === 'openrouter'
+        ? rawProvider
+        : 'auto';
+
+    const rawImages = Array.isArray(body?.images) ? body.images : [];
+    if (rawImages.length === 0 || rawImages.length > 2) {
+      res.status(400).json({ error: 'Pošaljite 1 ili 2 slike kocke za prepoznavanje.' });
+      return;
+    }
+
+    const preparedImages = rawImages.map((item, index) => {
+      const slot = typeof item?.slot === 'string' && item.slot.trim() ? item.slot.trim().slice(0, 40) : `Slika ${index + 1}`;
+      const parsed = parseDataUrl(item?.dataUrl);
+      if (!parsed) {
+        throw new Error('Neispravan format slike. Podržani su PNG, JPEG i WEBP.');
+      }
+      const requestedFaces = Array.isArray(item?.faces)
+        ? item.faces.filter((f): f is string => typeof f === 'string' && VALID_FACES.has(f))
+        : [];
+      if (requestedFaces.length === 0) {
+        throw new Error('Nije izabrana nijedna validna strana kocke za očitavanje.');
+      }
+      return {
+        img: { slot, dataUrl: item.dataUrl, faces: requestedFaces },
+        requestedFaces,
+        parsed,
+      };
+    });
+
+    const attemptOrder = resolveAttemptOrder(requestedProvider);
+    if (attemptOrder.length === 0) {
+      const msg =
+        requestedProvider === 'auto'
+          ? 'Nijedan AI provajder nije podešen na serveru (dodajte GEMINI_API_KEY, GROQ_API_KEY ili OPENROUTER_API_KEY u Environment Variables / Secrets).'
+          : `Izabrani provajder (${PROVIDER_LABELS[requestedProvider]}) nije podešen na serveru.`;
+      res.status(503).json({ error: msg });
+      return;
+    }
+
+    const errors: string[] = [];
+    for (const provider of attemptOrder) {
+      try {
+        const result = await runSingleProvider(provider, preparedImages);
+        res.json({
+          ...result,
+          fallbackUsed: errors.length > 0,
+        });
+        return;
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Nepoznata greška.';
+        console.warn(`[AI fallback] Provider "${provider}" failed:`, msg);
+        errors.push(`${PROVIDER_LABELS[provider]}: ${msg}`);
+      }
+    }
+
+    const combined = errors.join(' | ');
+    if (/API_KEY_INVALID|PERMISSION_DENIED|401|Unauthorized/i.test(combined)) {
+      res.status(500).json({
+        error: 'Podešeni AI API ključ nije validan. Proverite GEMINI_API_KEY / GROQ_API_KEY / OPENROUTER_API_KEY na serveru.',
+      });
+      return;
+    }
+    if (/503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|rate limit/i.test(combined)) {
+      res.status(503).json({
+        error: 'Svi podešeni AI provajderi su trenutno preopterećeni ili su dostigli limit. Pokušajte ponovo za nekoliko sekundi ili unesite boje ručno na mreži.',
+      });
+      return;
+    }
+    res.status(400).json({
+      error: `Prepoznavanje nije uspelo (${errors[errors.length - 1] || 'greška modela'}). Možete obojiti polja ručno na 2D mreži.`,
+    });
+  } catch (err: unknown) {
+    const raw = err instanceof Error ? err.message : 'Greška pri analizi slike.';
+    res.status(400).json({ error: raw });
+  }
+});
+
+export default app;

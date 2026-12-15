@@ -1004,6 +1004,19 @@
         flex-wrap: wrap;
       }
 
+      .scan-primary-group {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .ai-provider-select {
+        padding: 5px 8px;
+        font-family: var(--font-sans);
+        font-size: 11.5px;
+      }
+
       .net-section {
         display: flex;
         flex-direction: column;
@@ -1320,7 +1333,12 @@
           </div>
 
           <div class="scan-action-row">
-            <button id="recognizeImagesBtn" class="btn btn-primary btn-compact" type="button" disabled>Očitaj boje sa slika</button>
+            <div class="scan-primary-group">
+              <button id="recognizeImagesBtn" class="btn btn-primary btn-compact" type="button" disabled>Očitaj boje sa slika</button>
+              <select id="aiProviderSelect" class="photo-faces-select ai-provider-select" aria-label="AI provajder za čitanje slika">
+                <option value="auto">AI: Auto (fallback)</option>
+              </select>
+            </div>
             <div class="photo-btn-row">
               <button id="netLoadCurrentBtn" class="btn btn-compact" type="button">Preuzmi sa 3D kocke</button>
               <button id="netResetSolvedBtn" class="btn btn-compact" type="button">Rešena kocka</button>
@@ -2966,6 +2984,7 @@
       const customCancelBtn = document.getElementById('customCancelBtn');
       const applyCustomStateBtn = document.getElementById('applyCustomStateBtn');
       const recognizeImagesBtn = document.getElementById('recognizeImagesBtn');
+      const aiProviderSelect = document.getElementById('aiProviderSelect');
       const netLoadCurrentBtn = document.getElementById('netLoadCurrentBtn');
       const netResetSolvedBtn = document.getElementById('netResetSolvedBtn');
       const paletteRow = document.getElementById('paletteRow');
@@ -3997,6 +4016,33 @@
         });
       }
 
+      let aiProvidersCache = null;
+
+      async function loadAiProvidersStatus() {
+        if (!navigator.onLine) return;
+        try {
+          const resp = await fetch('/api/ai-providers');
+          if (!resp.ok) return;
+          const data = await resp.json();
+          if (!Array.isArray(data?.providers)) return;
+          aiProvidersCache = data;
+          const prevVal = aiProviderSelect.value || data.defaultProvider || 'auto';
+          const configuredCount = data.providers.filter((p) => p.configured).length;
+          const opts = [
+            `<option value="auto">AI: Auto fallback (${configuredCount} aktivna)</option>`,
+            ...data.providers.map((p) => {
+              const badge = p.configured ? '✓' : 'nije podešen';
+              const disabledAttr = p.configured ? '' : ' disabled';
+              return `<option value="${escapeHtml(p.id)}"${disabledAttr}>${escapeHtml(p.label)} · ${badge}</option>`;
+            })
+          ];
+          aiProviderSelect.innerHTML = opts.join('');
+          const canRestore =
+            prevVal === 'auto' || data.providers.some((p) => p.id === prevVal && p.configured);
+          aiProviderSelect.value = canRestore ? prevVal : 'auto';
+        } catch {}
+      }
+
       function setCustomModalOpen(open) {
         customModalOpen = !!open;
         customStateModal.classList.toggle('hidden', !customModalOpen);
@@ -4005,6 +4051,7 @@
           renderCustomCubeNet();
           renderCustomPaletteAndStatus();
           syncPhotoButtons();
+          loadAiProvidersStatus();
         }
       }
 
@@ -4095,7 +4142,10 @@
           const resp = await fetch('/api/cube/recognize', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ images })
+            body: JSON.stringify({
+              provider: aiProviderSelect.value || 'auto',
+              images
+            })
           });
           const data = await resp.json();
           if (!resp.ok) {
@@ -4110,6 +4160,10 @@
           }
           renderCustomCubeNet();
           renderCustomPaletteAndStatus();
+          const usedInfo = data?.providerLabel ? ` (${data.providerLabel}${data.fallbackUsed ? ' fallback' : ''})` : '';
+          if (lastCustomCheck?.ok && usedInfo) {
+            customValidationMsg.textContent += usedInfo;
+          }
           if (data?.notes && lastCustomCheck?.ok) {
             customValidationMsg.textContent += ' Napomena: ' + data.notes;
           }
