@@ -117,39 +117,115 @@ function parseDataUrl(dataUrl: string): { mimeType: string; data: string } | nul
   return { mimeType: mime, data: match[2] };
 }
 
-function buildFacePrompt(slot: string, faces: string[]): string {
-  const faceList = faces.join(', ');
-  if (faces.length === 3 && faces[0] === 'U' && faces[1] === 'F' && faces[2] === 'R') {
-    return [
-      `This image (${slot}) shows 3 faces of a 3x3x3 Rubik's Cube from an isometric top-front-right angle:`,
-      '- U (Top face): row-major order top-to-bottom (back edge to front edge), left-to-right (L side to R side). Row 2 (indices 6,7,8) touches the top edge of F; Col 2 (indices 2,5,8) touches the top edge of R.',
-      '- F (Front-left face in image): row-major order top-to-bottom (touching U at row 0), left-to-right (touching R at col 2).',
-      '- R (Front-right face in image): row-major order top-to-bottom (touching U at row 0), left-to-right (touching F at col 0, toward back at col 2).',
-      `Return ONLY valid JSON matching {"faces": {${faces.map((f) => `"${f}": ["W", ...]`).join(', ')}}, "notes": "..."} where each face array has exactly 9 single-letter color codes from ["W","Y","G","B","R","O"] (W=White, Y=Yellow, G=Green, B=Blue, R=Red, O=Orange).`,
-    ].join('\n');
+interface PreparedCubeImage {
+  img: UploadedCubeImage;
+  requestedFaces: string[];
+  parsed: { mimeType: string; data: string };
+}
+
+function hasFaceSet(faces: string[], target: readonly string[]): boolean {
+  if (faces.length !== target.length) return false;
+  const set = new Set(faces);
+  return target.every((f) => set.has(f));
+}
+
+const STANDARD_FACE_ORIENTATION: Record<string, string> = {
+  U: 'U (Top face, center W): row 0 [0,1,2] touches B top, row 2 [6,7,8] touches F top, col 0 [0,3,6] touches L top, col 2 [2,5,8] touches R top.',
+  F: 'F (Front face, center G): row 0 [0,1,2] touches U, row 2 [6,7,8] touches D, col 0 [0,3,6] touches L, col 2 [2,5,8] touches R.',
+  R: 'R (Right face, center R): row 0 [0,1,2] touches U, row 2 [6,7,8] touches D, col 0 [0,3,6] touches F, col 2 [2,5,8] touches B.',
+  L: 'L (Left face, center O): row 0 [0,1,2] touches U, row 2 [6,7,8] touches D, col 0 [0,3,6] touches B, col 2 [2,5,8] touches F.',
+  B: 'B (Back face, center B): row 0 [0,1,2] touches U, row 2 [6,7,8] touches D, col 0 [0,3,6] touches R, col 2 [2,5,8] touches L.',
+  D: 'D (Bottom face, center Y): row 0 [0,1,2] touches F, row 2 [6,7,8] touches B, col 0 [0,3,6] touches L, col 2 [2,5,8] touches R.',
+};
+
+function buildCombinedCubePrompt(images: PreparedCubeImage[], uniqueFaces: string[]): string {
+  const lines: string[] = [
+    `Analyze the ${images.length === 1 ? 'attached photo' : `${images.length} attached photos`} of the SAME 3x3x3 Rubik's Cube together in one pass:`,
+    ...images.map(
+      (item, idx) => `- Image ${idx + 1} (${item.img.slot}): expected faces [${item.requestedFaces.join(', ')}].`
+    ),
+    '',
+    'Color codes: W=White, Y=Yellow, G=Green, B=Blue, R=Red, O=Orange.',
+    'Standard Western center colors (index 4 of each 3x3 face): U=W, D=Y, F=G, B=B, R=R, L=O.',
+    'Use the center stickers to confirm which physical face is which and how the cube is rotated. If the physical cube uses a different color scheme, still return the exact visible sticker colors and add a short warning in Serbian in "notes".',
+    '',
+    'Exact 3x3 row-major index mapping (indices 0..8: top row [0,1,2], mid row [3,4,5], bottom row [6,7,8]):',
+  ];
+
+  let addedUFR = false;
+  let addedDLB = false;
+  const coveredStandard = new Set<string>();
+
+  for (const item of images) {
+    if (hasFaceSet(item.requestedFaces, ['U', 'F', 'R']) && !addedUFR) {
+      addedUFR = true;
+      coveredStandard.add('U');
+      coveredStandard.add('F');
+      coveredStandard.add('R');
+      lines.push(
+        '',
+        'For the {U, F, R} isometric photo (U on top, F front-left, R front-right):',
+        '- U (top diamond): furthest corner = U[0] (B-L), left corner = U[6] (F-L), right corner = U[2] (B-R), closest corner touching F & R = U[8]. Row 2 [6,7,8] touches F top [0,1,2]; Col 2 [2,5,8] touches R top [0,1,2] (U[8]=R[0], U[5]=R[1], U[2]=R[2]).',
+        '- F (front-left face): row 0 [0,1,2] touches U ([6,7,8]), row 2 [6,7,8] is bottom (D), col 2 [2,5,8] touches R left [0,3,6].',
+        '- R (front-right face): row 0 [0,1,2] touches U ([8,5,2]), row 2 [6,7,8] is bottom (D), col 0 [0,3,6] touches F right [2,5,8].'
+      );
+    } else if (hasFaceSet(item.requestedFaces, ['D', 'L', 'B']) && !addedDLB) {
+      addedDLB = true;
+      coveredStandard.add('D');
+      coveredStandard.add('L');
+      coveredStandard.add('B');
+      lines.push(
+        '',
+        'For the {D, L, B} opposite-corner photo (cube flipped upside-down: D on top, L front-left, B front-right):',
+        '- IMPORTANT: Because D is on top, both L and B appear UPSIDE-DOWN compared to standard U-up orientation. Map visual photo rows to standard indices as follows:',
+        '  * L (front-left face in photo, center L[4]=O): photo TOP row (touching D) left-to-right = standard indices [8, 7, 6]; photo MIDDLE row = [5, 4, 3]; photo BOTTOM row (touching U) = [2, 1, 0].',
+        '  * B (front-right face in photo, center B[4]=B): photo TOP row (touching D) left-to-right = standard indices [8, 7, 6]; photo MIDDLE row = [5, 4, 3]; photo BOTTOM row (touching U) = [2, 1, 0].',
+        '  * D (top diamond, center D[4]=Y): CLOSEST corner (touching L & B) = D[6]; LEFT corner (touching L & F) = D[0]; RIGHT corner (touching B & R) = D[8]; FURTHEST corner (touching F & R) = D[2]. So D edge touching L (left -> closest) = [0, 3, 6] matching L photo top row [8, 7, 6]; D edge touching B (closest -> right) = [6, 7, 8] matching B photo top row [8, 7, 6]. Return D in standard row-major order: row 0 [0,1,2] touches F, row 1 [3,4,5], row 2 [6,7,8] touches B.',
+        '- If the photo happens to hold the cube rotated differently (for example B on the left or U still up), identify each face by its center color and still return every face in its standard U-up row-major orientation (L: row 0=U, col 0=B, col 2=F; B: row 0=U, col 0=R, col 2=L; D: row 0=F, row 2=B, col 0=L, col 2=R).'
+      );
+    }
   }
 
-  if (faces.length === 3 && faces[0] === 'D' && faces[1] === 'B' && faces[2] === 'L') {
-    return [
-      `This image (${slot}) shows the remaining 3 faces of the same 3x3x3 Rubik's Cube (D=Bottom, B=Back, L=Left):`,
-      '- Look carefully at which face is on top vs front-left vs front-right in this photo.',
-      '- Return each face in its standard 3x3 row-major orientation (9 stickers, indices 0..8):',
-      '  * D (Bottom face when viewed directly): row 0 touches F, row 2 touches B, col 0 touches L, col 2 touches R.',
-      '  * B (Back face when viewed directly from behind): row 0 touches U, row 2 touches D, col 0 touches R, col 2 touches L.',
-      '  * L (Left face when viewed directly from the left): row 0 touches U, row 2 touches D, col 0 touches B, col 2 touches F.',
-      `Return ONLY valid JSON matching {"faces": {${faces.map((f) => `"${f}": ["W", ...]`).join(', ')}}, "notes": "..."} where each face array has exactly 9 single-letter color codes from ["W","Y","G","B","R","O"] (W=White, Y=Yellow, G=Green, B=Blue, R=Red, O=Orange).`,
-    ].join('\n');
+  const remaining = uniqueFaces.filter((f) => !coveredStandard.has(f));
+  if (remaining.length > 0) {
+    lines.push('', 'Additional face orientation rules (standard U-up row-major 0..8):');
+    for (const f of remaining) {
+      if (STANDARD_FACE_ORIENTATION[f]) {
+        lines.push(`- ${STANDARD_FACE_ORIENTATION[f]}`);
+      }
+    }
   }
 
-  return [
-    `This image (${slot}) shows faces [${faceList}] of a 3x3x3 Rubik's Cube.`,
-    'For each requested face, read its 3x3 grid in row-major order (9 stickers, top-to-bottom, left-to-right) using codes ["W","Y","G","B","R","O"] (W=White, Y=Yellow, G=Green, B=Blue, R=Red, O=Orange).',
-    `Return ONLY valid JSON matching {"faces": {${faces.map((f) => `"${f}": ["W", ...]`).join(', ')}}, "notes": "..."}.`,
-  ].join('\n');
+  if (uniqueFaces.length === 6) {
+    lines.push(
+      '',
+      'Cross-image consistency checks (all 6 faces visible across the photos):',
+      '- Use the same white-balance judgment across both photos to accurately distinguish W vs Y, R vs O, and G vs B.',
+      '- Total sticker counts across all 6 faces MUST be exactly 9 W, 9 Y, 9 G, 9 B, 9 R, and 9 O (54 stickers total).',
+      '- Adjacent cube corners must match: U[0]-L[0]-B[2], U[2]-R[2]-B[0], U[6]-F[0]-L[2], U[8]-F[2]-R[0], D[0]-L[8]-F[6], D[2]-F[8]-R[6], D[6]-L[6]-B[8], D[8]-B[6]-R[8].'
+    );
+  } else if (images.length > 1) {
+    lines.push(
+      '',
+      'Cross-image consistency: keep white-balance consistent across both photos to distinguish W vs Y, R vs O, and G vs B, and make sure shared edges/corners agree.'
+    );
+  }
+
+  const templateObj = uniqueFaces
+    .map((f) => `"${f}": ["W","W","W","W","W","W","W","W","W"]`)
+    .join(', ');
+
+  lines.push(
+    '',
+    `Return ONLY valid raw JSON (no markdown fences, no commentary) matching this exact structure and keys, with EXACTLY 9 single-letter color codes per face:`,
+    `{"faces": {${templateObj}}, "notes": ""}`
+  );
+
+  return lines.join('\n');
 }
 
 const SYSTEM_PROMPT =
-  "You are a precision Rubik's cube computer vision parser. Carefully distinguish Orange (O) vs Red (R), White (W) vs Yellow (Y), and Green (G) vs Blue (B) accounting for shadows and reflections. Always output strict JSON with exactly 9 single-letter codes per requested face.";
+  "You are a precision 3D Rubik's cube computer vision parser. Carefully distinguish Orange (O) vs Red (R), White (W) vs Yellow (Y), and Green (G) vs Blue (B) across shadows and reflections. Verify face orientation using center stickers and shared edges/corners. Always output strict raw JSON with exactly 9 single-letter codes per requested face.";
 
 function extractJsonObject(raw: string): { faces?: Record<string, unknown[]>; notes?: string } {
   let cleaned = raw.trim();
@@ -217,9 +293,8 @@ function validateAndNormalizeFaces(
 async function analyzeWithGemini(
   apiKey: string,
   model: string,
-  img: UploadedCubeImage,
-  requestedFaces: string[],
-  parsed: { mimeType: string; data: string }
+  images: PreparedCubeImage[],
+  uniqueFaces: string[]
 ) {
   const ai = new GoogleGenAI({
     apiKey,
@@ -231,10 +306,10 @@ async function analyzeWithGemini(
   });
 
   const faceProperties: Record<string, object> = {};
-  for (const f of requestedFaces) {
+  for (const f of uniqueFaces) {
     faceProperties[f] = {
       type: Type.ARRAY,
-      description: `9 sticker color codes (row-major 3x3) for face ${f}: W, Y, G, B, R, or O.`,
+      description: `9 sticker color codes (standard row-major 3x3) for face ${f}: W, Y, G, B, R, or O.`,
       items: { type: Type.STRING },
     };
   }
@@ -248,11 +323,11 @@ async function analyzeWithGemini(
         faces: {
           type: Type.OBJECT,
           properties: faceProperties,
-          required: requestedFaces,
+          required: uniqueFaces,
         },
         notes: {
           type: Type.STRING,
-          description: 'Optional short warning in Serbian if lighting or angle caused uncertainty.',
+          description: 'Optional short warning in Serbian if lighting, color scheme, or angle caused uncertainty.',
         },
       },
       required: ['faces'],
@@ -262,28 +337,30 @@ async function analyzeWithGemini(
     config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
   }
 
+  const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+  images.forEach((item, idx) => {
+    parts.push({
+      text: `Image ${idx + 1} (${item.img.slot}) — faces [${item.requestedFaces.join(', ')}]:`,
+    });
+    parts.push({
+      inlineData: {
+        mimeType: item.parsed.mimeType,
+        data: item.parsed.data,
+      },
+    });
+  });
+  parts.push({ text: buildCombinedCubePrompt(images, uniqueFaces) });
+
   let lastErr: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const response = await ai.models.generateContent({
         model,
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: parsed.mimeType,
-                data: parsed.data,
-              },
-            },
-            {
-              text: buildFacePrompt(img.slot, requestedFaces),
-            },
-          ],
-        },
+        contents: { parts },
         config,
       });
       const decoded = extractJsonObject(response.text ?? '{}');
-      return validateAndNormalizeFaces(decoded, requestedFaces);
+      return validateAndNormalizeFaces(decoded, uniqueFaces);
     } catch (err: unknown) {
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
@@ -299,8 +376,8 @@ async function callOpenAICompatibleVision(
   provider: 'groq' | 'openrouter',
   apiKey: string,
   model: string,
-  img: UploadedCubeImage,
-  requestedFaces: string[]
+  images: PreparedCubeImage[],
+  uniqueFaces: string[]
 ) {
   const endpoint = ENDPOINTS[provider];
   const extraHeaders: Record<string, string> =
@@ -313,15 +390,25 @@ async function callOpenAICompatibleVision(
         }
       : {};
 
+  const userContent: Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }> = [];
+  images.forEach((item, idx) => {
+    userContent.push({
+      type: 'text',
+      text: `Image ${idx + 1} (${item.img.slot}) — faces [${item.requestedFaces.join(', ')}]:`,
+    });
+    userContent.push({
+      type: 'image_url',
+      image_url: { url: item.img.dataUrl },
+    });
+  });
+  userContent.push({
+    type: 'text',
+    text: buildCombinedCubePrompt(images, uniqueFaces),
+  });
+
   const messages = [
     { role: 'system', content: SYSTEM_PROMPT },
-    {
-      role: 'user',
-      content: [
-        { type: 'text', text: buildFacePrompt(img.slot, requestedFaces) },
-        { type: 'image_url', image_url: { url: img.dataUrl } },
-      ],
-    },
+    { role: 'user', content: userContent },
   ];
 
   const doPost = async (useJsonFormat: boolean) => {
@@ -356,7 +443,7 @@ async function callOpenAICompatibleVision(
       throw new Error(`${PROVIDER_LABELS[provider]} nije vratio tekstualni odgovor.`);
     }
     const decoded = extractJsonObject(content);
-    return validateAndNormalizeFaces(decoded, requestedFaces);
+    return validateAndNormalizeFaces(decoded, uniqueFaces);
   };
 
   try {
@@ -376,18 +463,37 @@ async function callOpenAICompatibleVision(
 async function analyzeWithAnthropic(
   apiKey: string,
   model: string,
-  img: UploadedCubeImage,
-  requestedFaces: string[],
-  parsed: { mimeType: string; data: string }
+  images: PreparedCubeImage[],
+  uniqueFaces: string[]
 ) {
-  const basePrompt = buildFacePrompt(img.slot, requestedFaces);
+  const basePrompt = buildCombinedCubePrompt(images, uniqueFaces);
   let lastErr: unknown;
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const promptText =
       attempt === 0
         ? basePrompt
-        : `${basePrompt}\nCRITICAL: Your previous output did not have exactly 9 color codes for each of [${requestedFaces.join(', ')}]. Output ONLY raw JSON with {"faces": {${requestedFaces.map((f) => `"${f}": ["W","W","W","W","W","W","W","W","W"]`).join(', ')}}, "notes": ""}. Every requested face key MUST be present with exactly 9 single-letter codes from W,Y,G,B,R,O.`;
+        : `${basePrompt}\nCRITICAL: Your previous output did not contain exactly 9 valid color codes for every requested face in [${uniqueFaces.join(', ')}]. Output ONLY raw JSON with {"faces": {${uniqueFaces.map((f) => `"${f}": ["W","W","W","W","W","W","W","W","W"]`).join(', ')}}, "notes": ""}. Every requested face key MUST be present with exactly 9 single-letter codes from W,Y,G,B,R,O.`;
+
+    const contentBlocks: Array<
+      | { type: 'text'; text: string }
+      | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } }
+    > = [];
+    images.forEach((item, idx) => {
+      contentBlocks.push({
+        type: 'text',
+        text: `Image ${idx + 1} (${item.img.slot}) — faces [${item.requestedFaces.join(', ')}]:`,
+      });
+      contentBlocks.push({
+        type: 'image',
+        source: {
+          type: 'base64',
+          media_type: item.parsed.mimeType,
+          data: item.parsed.data,
+        },
+      });
+    });
+    contentBlocks.push({ type: 'text', text: promptText });
 
     const res = await fetch(ANTHROPIC_ENDPOINT, {
       method: 'POST',
@@ -403,20 +509,7 @@ async function analyzeWithAnthropic(
         messages: [
           {
             role: 'user',
-            content: [
-              {
-                type: 'image',
-                source: {
-                  type: 'base64',
-                  media_type: parsed.mimeType,
-                  data: parsed.data,
-                },
-              },
-              {
-                type: 'text',
-                text: promptText,
-              },
-            ],
+            content: contentBlocks,
           },
         ],
       }),
@@ -439,7 +532,7 @@ async function analyzeWithAnthropic(
     }
     try {
       const decoded = extractJsonObject(text);
-      return validateAndNormalizeFaces(decoded, requestedFaces);
+      return validateAndNormalizeFaces(decoded, uniqueFaces);
     } catch (err: unknown) {
       lastErr = err;
       if (attempt === 1) throw err;
@@ -457,38 +550,26 @@ function sanitizeErrorMessage(raw: string): string {
     .slice(0, 220);
 }
 
-async function runSingleProvider(
-  provider: ProviderId,
-  images: Array<{ img: UploadedCubeImage; requestedFaces: string[]; parsed: { mimeType: string; data: string } }>
-) {
+async function runSingleProvider(provider: ProviderId, images: PreparedCubeImage[]) {
   const apiKey = getApiKey(provider);
   if (!apiKey) {
     throw new Error(`${PROVIDER_LABELS[provider]} API ključ nije podešen.`);
   }
   const model = getDefaultModel(provider);
-  const mergedFaces: Record<string, string[]> = {};
-  const notes: string[] = [];
+  const uniqueFaces = Array.from(new Set(images.flatMap((item) => item.requestedFaces)));
 
-  const results = await Promise.all(
-    images.map(({ img, requestedFaces, parsed }) => {
-      if (provider === 'gemini') {
-        return analyzeWithGemini(apiKey, model, img, requestedFaces, parsed);
-      }
-      if (provider === 'anthropic') {
-        return analyzeWithAnthropic(apiKey, model, img, requestedFaces, parsed);
-      }
-      return callOpenAICompatibleVision(provider, apiKey, model, img, requestedFaces);
-    })
-  );
-
-  for (const r of results) {
-    Object.assign(mergedFaces, r.faces);
-    if (r.notes) notes.push(r.notes);
+  let result: { faces: Record<string, string[]>; notes: string };
+  if (provider === 'gemini') {
+    result = await analyzeWithGemini(apiKey, model, images, uniqueFaces);
+  } else if (provider === 'anthropic') {
+    result = await analyzeWithAnthropic(apiKey, model, images, uniqueFaces);
+  } else {
+    result = await callOpenAICompatibleVision(provider, apiKey, model, images, uniqueFaces);
   }
 
   return {
-    faces: mergedFaces,
-    notes: notes.join(' ').trim(),
+    faces: result.faces,
+    notes: result.notes,
     providerUsed: provider,
     providerLabel: PROVIDER_LABELS[provider],
     modelUsed: model,
