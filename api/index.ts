@@ -70,7 +70,11 @@ function getDefaultModel(provider: ProviderId): string {
 }
 
 function getVisionWarning(provider: ProviderId, model: string): string | undefined {
-  if (provider === 'groq' && /llama-3\.[13]|mixtral|gemma2|deepseek/i.test(model) && !/vision/i.test(model)) {
+  if (
+    provider === 'groq' &&
+    /gpt-oss|llama-3\.[13]|mixtral|gemma2|deepseek/i.test(model) &&
+    !/vision/i.test(model)
+  ) {
     return 'Izabrani GROQ_MODEL je tekstualni i ne podržava slike (koristi meta-llama/llama-4-scout-17b-16e-instruct).';
   }
   if (provider === 'openrouter' && /llama-3\.3-70b-instruct/i.test(model) && !/vision/i.test(model)) {
@@ -159,15 +163,48 @@ function extractJsonObject(raw: string): { faces?: Record<string, unknown[]>; no
   return JSON.parse(cleaned) as { faces?: Record<string, unknown[]>; notes?: string };
 }
 
+function normalizeFaceGrid(raw: unknown): unknown[] | null {
+  if (Array.isArray(raw)) {
+    const flat = raw.some((item) => Array.isArray(item)) ? raw.flat() : raw;
+    return flat;
+  }
+  if (typeof raw === 'string') {
+    const cleaned = raw.trim();
+    if (cleaned.includes(',') || /\s+/.test(cleaned)) {
+      return cleaned.split(/[\s,]+/).filter(Boolean);
+    }
+    const letters = cleaned.toUpperCase().replace(/[^WYGBRO]/g, '');
+    if (letters.length === 9) {
+      return letters.split('');
+    }
+  }
+  return null;
+}
+
 function validateAndNormalizeFaces(
-  decoded: { faces?: Record<string, unknown[]>; notes?: string },
+  decoded: { faces?: Record<string, unknown>; notes?: string } & Record<string, unknown>,
   requestedFaces: string[]
 ): { faces: Record<string, string[]>; notes: string } {
+  const sourceObj =
+    decoded?.faces && typeof decoded.faces === 'object' && !Array.isArray(decoded.faces)
+      ? decoded.faces
+      : decoded;
+
+  const lookup = new Map<string, unknown>();
+  if (sourceObj && typeof sourceObj === 'object') {
+    for (const [k, v] of Object.entries(sourceObj)) {
+      lookup.set(k.trim().toUpperCase()[0] || k, v);
+    }
+  }
+
   const outFaces: Record<string, string[]> = {};
   for (const f of requestedFaces) {
-    const arr = decoded.faces?.[f];
-    if (!Array.isArray(arr) || arr.length !== 9) {
-      throw new Error(`Model nije očitao tačno 9 polja za stranu ${f}.`);
+    const rawGrid = lookup.get(f);
+    const arr = normalizeFaceGrid(rawGrid);
+    if (!arr || arr.length !== 9) {
+      const gotLen = arr ? arr.length : 0;
+      const gotKeys = Array.from(lookup.keys()).filter((k) => VALID_FACES.has(k)).join(',') || 'nema';
+      throw new Error(`Model nije očitao tačno 9 polja za stranu ${f} (dobijeno: ${gotLen}, strane: ${gotKeys}).`);
     }
     outFaces[f] = arr.map((c) => {
       const upper = String(c || '').trim().toUpperCase()[0] || 'W';
@@ -343,55 +380,72 @@ async function analyzeWithAnthropic(
   requestedFaces: string[],
   parsed: { mimeType: string; data: string }
 ) {
-  const res = await fetch(ANTHROPIC_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': apiKey,
-      'anthropic-version': '2023-06-01',
-    },
-    body: JSON.stringify({
-      model,
-      max_tokens: 1024,
-      system: SYSTEM_PROMPT,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            {
-              type: 'image',
-              source: {
-                type: 'base64',
-                media_type: parsed.mimeType,
-                data: parsed.data,
+  const basePrompt = buildFacePrompt(img.slot, requestedFaces);
+  let lastErr: unknown;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const promptText =
+      attempt === 0
+        ? basePrompt
+        : `${basePrompt}\nCRITICAL: Your previous output did not have exactly 9 color codes for each of [${requestedFaces.join(', ')}]. Output ONLY raw JSON with {"faces": {${requestedFaces.map((f) => `"${f}": ["W","W","W","W","W","W","W","W","W"]`).join(', ')}}, "notes": ""}. Every requested face key MUST be present with exactly 9 single-letter codes from W,Y,G,B,R,O.`;
+
+    const res = await fetch(ANTHROPIC_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 1536,
+        system: SYSTEM_PROMPT,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'image',
+                source: {
+                  type: 'base64',
+                  media_type: parsed.mimeType,
+                  data: parsed.data,
+                },
               },
-            },
-            {
-              type: 'text',
-              text: buildFacePrompt(img.slot, requestedFaces),
-            },
-          ],
-        },
-      ],
-    }),
-  });
+              {
+                type: 'text',
+                text: promptText,
+              },
+            ],
+          },
+        ],
+      }),
+    });
 
-  if (!res.ok) {
-    const errText = await res.text();
-    const err = new Error(`(${res.status}) ${errText.slice(0, 260)}`) as Error & { status?: number };
-    err.status = res.status;
-    throw err;
-  }
+    if (!res.ok) {
+      const errText = await res.text();
+      const err = new Error(`(${res.status}) ${errText.slice(0, 260)}`) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
 
-  const data = (await res.json()) as {
-    content?: Array<{ type?: string; text?: string }>;
-  };
-  const text = data?.content?.find((b) => b.type === 'text' && typeof b.text === 'string')?.text;
-  if (!text) {
-    throw new Error('Anthropic nije vratio tekstualni odgovor.');
+    const data = (await res.json()) as {
+      content?: Array<{ type?: string; text?: string }>;
+    };
+    const text = data?.content?.find((b) => b.type === 'text' && typeof b.text === 'string')?.text;
+    if (!text) {
+      lastErr = new Error('Anthropic nije vratio tekstualni odgovor.');
+      continue;
+    }
+    try {
+      const decoded = extractJsonObject(text);
+      return validateAndNormalizeFaces(decoded, requestedFaces);
+    } catch (err: unknown) {
+      lastErr = err;
+      if (attempt === 1) throw err;
+    }
   }
-  const decoded = extractJsonObject(text);
-  return validateAndNormalizeFaces(decoded, requestedFaces);
+  throw lastErr;
 }
 
 function sanitizeErrorMessage(raw: string): string {
