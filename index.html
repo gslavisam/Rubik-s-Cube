@@ -4058,7 +4058,7 @@
           if (configuredCount === 0) {
             customValidationMsg.className = 'custom-status err';
             customValidationMsg.textContent =
-              'Server ne vidi nijedan API ključ (GEMINI_API_KEY, GROQ_API_KEY ili OPENROUTER_API_KEY). Posle dodavanja na Vercelu uradite Redeploy.';
+              'Server ne vidi nijedan API ključ (GEMINI_API_KEY, ANTHROPIC_API_KEY, GROQ_API_KEY ili OPENROUTER_API_KEY). Posle dodavanja na Vercelu uradite Redeploy.';
           } else if (activeWarnings.length > 0 && lastCustomCheck?.ok) {
             customValidationMsg.textContent += ' ' + activeWarnings[0];
           }

@@ -1,10 +1,10 @@
 import express from 'express';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 
-export type ProviderId = 'gemini' | 'groq' | 'openrouter';
+export type ProviderId = 'gemini' | 'anthropic' | 'groq' | 'openrouter';
 export type RequestedProvider = 'auto' | ProviderId;
 
-const PROVIDER_ORDER: readonly ProviderId[] = ['gemini', 'groq', 'openrouter'];
+const PROVIDER_ORDER: readonly ProviderId[] = ['gemini', 'anthropic', 'groq', 'openrouter'];
 const VALID_COLORS = new Set(['W', 'Y', 'G', 'B', 'R', 'O']);
 const VALID_FACES = new Set(['U', 'D', 'F', 'B', 'R', 'L']);
 const DATA_URL_REGEX = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/i;
@@ -13,9 +13,11 @@ const ENDPOINTS: Record<'groq' | 'openrouter', string> = {
   groq: 'https://api.groq.com/openai/v1/chat/completions',
   openrouter: 'https://openrouter.ai/api/v1/chat/completions',
 };
+const ANTHROPIC_ENDPOINT = 'https://api.anthropic.com/v1/messages';
 
 const PROVIDER_LABELS: Record<ProviderId, string> = {
   gemini: 'Gemini',
+  anthropic: 'Anthropic',
   groq: 'Groq',
   openrouter: 'OpenRouter',
 };
@@ -49,6 +51,7 @@ function cleanEnv(name: string): string {
 
 function getApiKey(provider: ProviderId): string {
   if (provider === 'gemini') return cleanEnv('GEMINI_API_KEY');
+  if (provider === 'anthropic') return cleanEnv('ANTHROPIC_API_KEY');
   if (provider === 'groq') return cleanEnv('GROQ_API_KEY');
   return cleanEnv('OPENROUTER_API_KEY');
 }
@@ -56,6 +59,9 @@ function getApiKey(provider: ProviderId): string {
 function getDefaultModel(provider: ProviderId): string {
   if (provider === 'gemini') {
     return cleanEnv('GEMINI_MODEL') || 'gemini-4-hydrogen';
+  }
+  if (provider === 'anthropic') {
+    return cleanEnv('ANTHROPIC_MODEL') || 'claude-sonnet-5-5';
   }
   if (provider === 'groq') {
     return cleanEnv('GROQ_MODEL') || 'meta-llama/llama-4-scout-17b-16e-instruct';
@@ -75,7 +81,7 @@ function getVisionWarning(provider: ProviderId, model: string): string | undefin
 
 function getDefaultProviderSetting(): RequestedProvider {
   const raw = (cleanEnv('AI_PROVIDER') || 'auto').toLowerCase();
-  if (raw === 'gemini' || raw === 'groq' || raw === 'openrouter') return raw;
+  if (raw === 'gemini' || raw === 'anthropic' || raw === 'groq' || raw === 'openrouter') return raw;
   return 'auto';
 }
 
@@ -330,6 +336,73 @@ async function callOpenAICompatibleVision(
   }
 }
 
+async function analyzeWithAnthropic(
+  apiKey: string,
+  model: string,
+  img: UploadedCubeImage,
+  requestedFaces: string[],
+  parsed: { mimeType: string; data: string }
+) {
+  const res = await fetch(ANTHROPIC_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: 1024,
+      system: SYSTEM_PROMPT,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'image',
+              source: {
+                type: 'base64',
+                media_type: parsed.mimeType,
+                data: parsed.data,
+              },
+            },
+            {
+              type: 'text',
+              text: buildFacePrompt(img.slot, requestedFaces),
+            },
+          ],
+        },
+      ],
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    const err = new Error(`(${res.status}) ${errText.slice(0, 260)}`) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+
+  const data = (await res.json()) as {
+    content?: Array<{ type?: string; text?: string }>;
+  };
+  const text = data?.content?.find((b) => b.type === 'text' && typeof b.text === 'string')?.text;
+  if (!text) {
+    throw new Error('Anthropic nije vratio tekstualni odgovor.');
+  }
+  const decoded = extractJsonObject(text);
+  return validateAndNormalizeFaces(decoded, requestedFaces);
+}
+
+function sanitizeErrorMessage(raw: string): string {
+  return raw
+    .replace(/\b(AIza[0-9A-Za-z_-]{10,}|sk-[0-9A-Za-z_-]{10,}|gsk_[0-9A-Za-z_-]{10,})\b/g, '[redacted]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 220);
+}
+
 async function runSingleProvider(
   provider: ProviderId,
   images: Array<{ img: UploadedCubeImage; requestedFaces: string[]; parsed: { mimeType: string; data: string } }>
@@ -343,11 +416,15 @@ async function runSingleProvider(
   const notes: string[] = [];
 
   const results = await Promise.all(
-    images.map(({ img, requestedFaces, parsed }) =>
-      provider === 'gemini'
-        ? analyzeWithGemini(apiKey, model, img, requestedFaces, parsed)
-        : callOpenAICompatibleVision(provider, apiKey, model, img, requestedFaces)
-    )
+    images.map(({ img, requestedFaces, parsed }) => {
+      if (provider === 'gemini') {
+        return analyzeWithGemini(apiKey, model, img, requestedFaces, parsed);
+      }
+      if (provider === 'anthropic') {
+        return analyzeWithAnthropic(apiKey, model, img, requestedFaces, parsed);
+      }
+      return callOpenAICompatibleVision(provider, apiKey, model, img, requestedFaces);
+    })
   );
 
   for (const r of results) {
@@ -401,7 +478,10 @@ app.post(['/api/cube/recognize', '/cube/recognize'], async (req, res) => {
     const body = req.body as { provider?: unknown; images?: UploadedCubeImage[] };
     const rawProvider = typeof body?.provider === 'string' ? body.provider.trim().toLowerCase() : 'auto';
     const requestedProvider: RequestedProvider =
-      rawProvider === 'gemini' || rawProvider === 'groq' || rawProvider === 'openrouter'
+      rawProvider === 'gemini' ||
+      rawProvider === 'anthropic' ||
+      rawProvider === 'groq' ||
+      rawProvider === 'openrouter'
         ? rawProvider
         : 'auto';
 
@@ -434,7 +514,7 @@ app.post(['/api/cube/recognize', '/cube/recognize'], async (req, res) => {
     if (attemptOrder.length === 0) {
       const msg =
         requestedProvider === 'auto'
-          ? 'Nijedan AI provajder nije podešen na serveru (dodajte GEMINI_API_KEY, GROQ_API_KEY ili OPENROUTER_API_KEY u Environment Variables / Secrets).'
+          ? 'Nijedan AI provajder nije podešen na serveru (dodajte GEMINI_API_KEY, ANTHROPIC_API_KEY, GROQ_API_KEY ili OPENROUTER_API_KEY u Environment Variables / Secrets).'
           : `Izabrani provajder (${PROVIDER_LABELS[requestedProvider]}) nije podešen na serveru.`;
       res.status(503).json({ error: msg });
       return;
@@ -442,6 +522,7 @@ app.post(['/api/cube/recognize', '/cube/recognize'], async (req, res) => {
 
     const errors: string[] = [];
     for (const provider of attemptOrder) {
+      const model = getDefaultModel(provider);
       try {
         const result = await runSingleProvider(provider, preparedImages);
         res.json({
@@ -450,27 +531,17 @@ app.post(['/api/cube/recognize', '/cube/recognize'], async (req, res) => {
         });
         return;
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Nepoznata greška.';
-        console.warn(`[AI fallback] Provider "${provider}" failed:`, msg);
-        errors.push(`${PROVIDER_LABELS[provider]}: ${msg}`);
+        const msg = sanitizeErrorMessage(err instanceof Error ? err.message : 'Nepoznata greška.');
+        console.warn(`[AI fallback] Provider "${provider}" (${model}) failed:`, msg);
+        errors.push(`${PROVIDER_LABELS[provider]} (${model}): ${msg}`);
       }
     }
 
     const combined = errors.join(' | ');
-    if (/API_KEY_INVALID|PERMISSION_DENIED|401|Unauthorized/i.test(combined)) {
-      res.status(500).json({
-        error: 'Podešeni AI API ključ nije validan. Proverite GEMINI_API_KEY / GROQ_API_KEY / OPENROUTER_API_KEY na serveru.',
-      });
-      return;
-    }
-    if (/503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|rate limit/i.test(combined)) {
-      res.status(503).json({
-        error: 'Svi podešeni AI provajderi su trenutno preopterećeni ili su dostigli limit. Pokušajte ponovo za nekoliko sekundi ili unesite boje ručno na mreži.',
-      });
-      return;
-    }
-    res.status(400).json({
-      error: `Prepoznavanje nije uspelo (${errors[errors.length - 1] || 'greška modela'}). Možete obojiti polja ručno na 2D mreži.`,
+    const isRateLimit = /\((429|503)\)|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|rate limit/i.test(combined);
+    res.status(isRateLimit ? 503 : 502).json({
+      error: `Nijedan AI provajder nije uspeo — ${combined}`,
+      details: errors,
     });
   } catch (err: unknown) {
     const raw = err instanceof Error ? err.message : 'Greška pri analizi slike.';
