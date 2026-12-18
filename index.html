@@ -1018,6 +1018,70 @@
         max-width: min(100%, 280px);
       }
 
+      .json-panel {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px 12px;
+        border: 1px solid var(--border-hairline);
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.03);
+      }
+
+      .json-panel[hidden] {
+        display: none;
+      }
+
+      .json-panel-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .json-panel-title {
+        margin: 0;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text-primary);
+      }
+
+      .json-panel-hint {
+        margin: 0;
+        font-size: 11.5px;
+        line-height: 1.4;
+        color: var(--text-secondary);
+      }
+
+      .json-state-textarea {
+        width: 100%;
+        min-height: 128px;
+        resize: vertical;
+        padding: 9px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--border-hairline);
+        background: rgba(9, 13, 22, 0.85);
+        color: var(--text-primary);
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        line-height: 1.45;
+        outline: none;
+      }
+
+      .json-state-textarea:focus {
+        border-color: rgba(96, 165, 250, 0.7);
+        box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
+      }
+
+      .json-panel-actions {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
       .net-section {
         display: flex;
         flex-direction: column;
@@ -1341,8 +1405,32 @@
               </select>
             </div>
             <div class="photo-btn-row">
+              <button id="toggleJsonPanelBtn" class="btn btn-compact" type="button" aria-expanded="false" aria-controls="jsonImportPanel">JSON unos</button>
               <button id="netLoadCurrentBtn" class="btn btn-compact" type="button">Preuzmi sa 3D kocke</button>
               <button id="netResetSolvedBtn" class="btn btn-compact" type="button">Rešena kocka</button>
+            </div>
+          </div>
+
+          <div id="jsonImportPanel" class="json-panel" hidden>
+            <div class="json-panel-top">
+              <h3 class="json-panel-title">Tekstualni unos / izvoz (JSON)</h3>
+              <div class="photo-btn-row">
+                <button id="jsonExportBtn" class="btn btn-compact" type="button">Učitaj iz mreže</button>
+                <button id="jsonCopyBtn" class="btn btn-compact" type="button">Kopiraj</button>
+              </div>
+            </div>
+            <p class="json-panel-hint">Nalepi JSON za sve strane (<code>U, F, R, D, L, B</code>) ili samo deo strana, sa oznakama boja <code>W, Y, G, B, R, O</code> (po 9 polja red po red, od gore-levo ka dole-desno). Podržan je i <code>{"faces":{...}}</code> format.</p>
+            <textarea id="jsonStateInput" class="json-state-textarea" rows="8" spellcheck="false" autocomplete="off" aria-label="JSON zapis stanja kocke" placeholder='{
+  "U": ["W","W","W","W","W","W","W","W","W"],
+  "F": ["G","G","G","G","G","G","G","G","G"],
+  "R": ["R","R","R","R","R","R","R","R","R"],
+  "D": ["Y","Y","Y","Y","Y","Y","Y","Y","Y"],
+  "L": ["O","O","O","O","O","O","O","O","O"],
+  "B": ["B","B","B","B","B","B","B","B","B"]
+}'></textarea>
+            <div class="json-panel-actions">
+              <button id="jsonClearBtn" class="btn btn-compact" type="button">Obriši tekst</button>
+              <button id="jsonApplyBtn" class="btn btn-primary btn-compact" type="button">Primeni JSON na mrežu</button>
             </div>
           </div>
 
@@ -2988,6 +3076,13 @@
       const aiProviderSelect = document.getElementById('aiProviderSelect');
       const netLoadCurrentBtn = document.getElementById('netLoadCurrentBtn');
       const netResetSolvedBtn = document.getElementById('netResetSolvedBtn');
+      const toggleJsonPanelBtn = document.getElementById('toggleJsonPanelBtn');
+      const jsonImportPanel = document.getElementById('jsonImportPanel');
+      const jsonStateInput = document.getElementById('jsonStateInput');
+      const jsonExportBtn = document.getElementById('jsonExportBtn');
+      const jsonCopyBtn = document.getElementById('jsonCopyBtn');
+      const jsonClearBtn = document.getElementById('jsonClearBtn');
+      const jsonApplyBtn = document.getElementById('jsonApplyBtn');
       const paletteRow = document.getElementById('paletteRow');
       const cubeNetEl = document.getElementById('cubeNet');
       const customValidationMsg = document.getElementById('customValidationMsg');
@@ -4140,6 +4235,150 @@
         draftFacelets = readFaceletsFromState(createSolvedState());
         renderCustomCubeNet();
         renderCustomPaletteAndStatus();
+      });
+
+      const JSON_EXPORT_ORDER = ['U', 'F', 'R', 'D', 'L', 'B'];
+      const VALID_JSON_COLORS = new Set(['W', 'Y', 'G', 'B', 'R', 'O']);
+
+      function formatDraftFaceletsJson() {
+        const lines = JSON_EXPORT_ORDER.map((f, idx) => {
+          const arr = Array.isArray(draftFacelets[f]) ? draftFacelets[f] : [];
+          const row = arr.map((c) => `"${c}"`).join(', ');
+          const comma = idx < JSON_EXPORT_ORDER.length - 1 ? ',' : '';
+          return `  "${f}": [${row}]${comma}`;
+        });
+        return `{\n${lines.join('\n')}\n}`;
+      }
+
+      function normalizeJsonFaceGrid(raw) {
+        if (Array.isArray(raw)) {
+          return raw.some((item) => Array.isArray(item)) ? raw.flat() : raw;
+        }
+        if (typeof raw === 'string') {
+          const cleaned = raw.trim();
+          if (cleaned.includes(',') || /\s+/.test(cleaned)) {
+            return cleaned.split(/[\s,]+/).filter(Boolean);
+          }
+          return cleaned.toUpperCase().split('');
+        }
+        return null;
+      }
+
+      function parseCubeJsonText(rawText) {
+        let cleaned = String(rawText || '').trim();
+        if (!cleaned) {
+          throw new Error('Nalepi JSON zapis stanja kocke pre primene.');
+        }
+        const fenceMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(cleaned);
+        if (fenceMatch) cleaned = fenceMatch[1].trim();
+        const firstBrace = cleaned.indexOf('{');
+        const lastBrace = cleaned.lastIndexOf('}');
+        if (firstBrace === -1 || lastBrace <= firstBrace) {
+          throw new Error('Tekst ne sadrži validan JSON objekat ({ ... }).');
+        }
+        let parsed;
+        try {
+          parsed = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+        } catch {
+          throw new Error('Neispravan JSON format — proveri zareze, navodnike i zagrade.');
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('JSON mora biti objekat sa ključevima strana (U, F, R, D, L, B).');
+        }
+        const source =
+          parsed.faces && typeof parsed.faces === 'object' && !Array.isArray(parsed.faces)
+            ? parsed.faces
+            : parsed;
+
+        const out = {};
+        const appliedKeys = [];
+        for (const [rawKey, rawGrid] of Object.entries(source)) {
+          const faceKey = rawKey.trim().toUpperCase();
+          if (!FACELET_ORDER.includes(faceKey)) continue;
+          const arr = normalizeJsonFaceGrid(rawGrid);
+          if (!arr || arr.length !== 9) {
+            const got = arr ? arr.length : 0;
+            throw new Error(`Strana ${faceKey} mora imati tačno 9 polja (dobijeno: ${got}).`);
+          }
+          const normalized = arr.map((token, idx) => {
+            const code = String(token ?? '').trim().toUpperCase();
+            if (!VALID_JSON_COLORS.has(code)) {
+              throw new Error(
+                `Neispravna boja "${code || '?'}" na strani ${faceKey} (polje ${idx + 1}). Dozvoljeno: W, Y, G, B, R, O.`
+              );
+            }
+            return code;
+          });
+          out[faceKey] = normalized;
+          appliedKeys.push(faceKey);
+        }
+        if (appliedKeys.length === 0) {
+          throw new Error('U JSON-u nije pronađena nijedna važeća strana (U, F, R, D, L, B).');
+        }
+        return { faces: out, appliedKeys };
+      }
+
+      toggleJsonPanelBtn.addEventListener('click', () => {
+        const nextOpen = jsonImportPanel.hidden;
+        jsonImportPanel.hidden = !nextOpen;
+        toggleJsonPanelBtn.setAttribute('aria-expanded', String(nextOpen));
+        toggleJsonPanelBtn.classList.toggle('active', nextOpen);
+        if (nextOpen && !jsonStateInput.value.trim()) {
+          jsonStateInput.value = formatDraftFaceletsJson();
+        }
+        if (nextOpen) {
+          jsonStateInput.focus();
+        }
+      });
+
+      jsonExportBtn.addEventListener('click', () => {
+        jsonStateInput.value = formatDraftFaceletsJson();
+        customValidationMsg.className = 'custom-status ok';
+        customValidationMsg.textContent = 'Trenutna 2D mreža je učitana kao JSON.';
+      });
+
+      jsonCopyBtn.addEventListener('click', async () => {
+        const text = jsonStateInput.value.trim() || formatDraftFaceletsJson();
+        if (!jsonStateInput.value.trim()) {
+          jsonStateInput.value = text;
+        }
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(text);
+          } else {
+            jsonStateInput.select();
+            document.execCommand('copy');
+          }
+          customValidationMsg.className = 'custom-status ok';
+          customValidationMsg.textContent = 'JSON je kopiran u clipboard.';
+        } catch {
+          customValidationMsg.className = 'custom-status err';
+          customValidationMsg.textContent = 'Kopiranje nije uspelo — označi tekst u polju i kopiraj ručno.';
+        }
+      });
+
+      jsonClearBtn.addEventListener('click', () => {
+        jsonStateInput.value = '';
+        jsonStateInput.focus();
+      });
+
+      jsonApplyBtn.addEventListener('click', () => {
+        try {
+          const { faces, appliedKeys } = parseCubeJsonText(jsonStateInput.value);
+          for (const f of appliedKeys) {
+            draftFacelets[f] = faces[f];
+          }
+          renderCustomCubeNet();
+          renderCustomPaletteAndStatus();
+          if (lastCustomCheck?.ok) {
+            customValidationMsg.textContent = `JSON primenjen (${appliedKeys.join(', ')}) — ` + customValidationMsg.textContent;
+          } else {
+            customValidationMsg.textContent = `Učitano iz JSON-a (${appliedKeys.join(', ')}), proveri: ` + customValidationMsg.textContent;
+          }
+        } catch (err) {
+          customValidationMsg.className = 'custom-status err';
+          customValidationMsg.textContent = err instanceof Error ? err.message : 'Neispravan JSON zapis.';
+        }
       });
 
       recognizeImagesBtn.addEventListener('click', async () => {

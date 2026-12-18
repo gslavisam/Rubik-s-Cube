@@ -129,27 +129,45 @@ function hasFaceSet(faces: string[], target: readonly string[]): boolean {
   return target.every((f) => set.has(f));
 }
 
-const STANDARD_FACE_ORIENTATION: Record<string, string> = {
-  U: 'U (Top face, center W): row 0 [0,1,2] touches B top, row 2 [6,7,8] touches F top, col 0 [0,3,6] touches L top, col 2 [2,5,8] touches R top.',
-  F: 'F (Front face, center G): row 0 [0,1,2] touches U, row 2 [6,7,8] touches D, col 0 [0,3,6] touches L, col 2 [2,5,8] touches R.',
-  R: 'R (Right face, center R): row 0 [0,1,2] touches U, row 2 [6,7,8] touches D, col 0 [0,3,6] touches F, col 2 [2,5,8] touches B.',
-  L: 'L (Left face, center O): row 0 [0,1,2] touches U, row 2 [6,7,8] touches D, col 0 [0,3,6] touches B, col 2 [2,5,8] touches F.',
-  B: 'B (Back face, center B): row 0 [0,1,2] touches U, row 2 [6,7,8] touches D, col 0 [0,3,6] touches R, col 2 [2,5,8] touches L.',
-  D: 'D (Bottom face, center Y): row 0 [0,1,2] touches F, row 2 [6,7,8] touches B, col 0 [0,3,6] touches L, col 2 [2,5,8] touches R.',
+const STANDARD_CENTER_COLOR: Record<string, string> = {
+  U: 'W',
+  D: 'Y',
+  F: 'G',
+  B: 'B',
+  R: 'R',
+  L: 'O',
 };
+
+const STANDARD_FACE_ORIENTATION: Record<string, string> = {
+  U: 'U (Top, center W): r0=B top, r2=F top, c0=L top, c2=R top.',
+  F: 'F (Front, center G): r0=U, r2=D, c0=L, c2=R.',
+  R: 'R (Right, center R): r0=U, r2=D, c0=F, c2=B.',
+  L: 'L (Left, center O): r0=U, r2=D, c0=B, c2=F.',
+  B: 'B (Back, center B): r0=U, r2=D, c0=R, c2=L.',
+  D: 'D (Bottom, center Y): r0=F, r2=B, c0=L, c2=R.',
+};
+
+function buildFaceTemplate(faces: string[]): string {
+  return faces
+    .map((f) => {
+      const c = STANDARD_CENTER_COLOR[f] || 'W';
+      return `"${f}": ["${c}","${c}","${c}","${c}","${c}","${c}","${c}","${c}","${c}"]`;
+    })
+    .join(', ');
+}
 
 function buildCombinedCubePrompt(images: PreparedCubeImage[], uniqueFaces: string[]): string {
   const lines: string[] = [
-    `Analyze the ${images.length === 1 ? 'attached photo' : `${images.length} attached photos`} of the SAME 3x3x3 Rubik's Cube together in one pass:`,
+    `Read the ${images.length === 1 ? 'attached photo' : `${images.length} attached photos`} of the SAME 3x3x3 Rubik's Cube together:`,
     ...images.map(
-      (item, idx) => `- Image ${idx + 1} (${item.img.slot}): expected faces [${item.requestedFaces.join(', ')}].`
+      (item, idx) => `- Image ${idx + 1} (${item.img.slot}): faces [${item.requestedFaces.join(', ')}].`
     ),
     '',
-    'Color codes: W=White, Y=Yellow, G=Green, B=Blue, R=Red, O=Orange.',
-    'Standard Western center colors (index 4 of each 3x3 face): U=W, D=Y, F=G, B=B, R=R, L=O.',
-    'Use the center stickers to confirm which physical face is which and how the cube is rotated. If the physical cube uses a different color scheme, still return the exact visible sticker colors and add a short warning in Serbian in "notes".',
+    'Codes: W=White, Y=Yellow, G=Green, B=Blue, R=Red, O=Orange.',
+    'Ignore shadows, glare, reflections, and background/table surfaces. Distinguish O vs R, W vs Y, and G vs B carefully.',
+    'Standard Western centers (index 4): U=W, D=Y, F=G, B=B, R=R, L=O. Verify each face by its center sticker; if the cube uses a different scheme, still report visible colors and note it briefly in Serbian in "notes".',
     '',
-    'Exact 3x3 row-major index mapping (indices 0..8: top row [0,1,2], mid row [3,4,5], bottom row [6,7,8]):',
+    'Output indices per face are standard U-up row-major 3x3: [0,1,2] top, [3,4,5] mid, [6,7,8] bottom.',
   ];
 
   let addedUFR = false;
@@ -164,10 +182,10 @@ function buildCombinedCubePrompt(images: PreparedCubeImage[], uniqueFaces: strin
       coveredStandard.add('R');
       lines.push(
         '',
-        'For the {U, F, R} isometric photo (U on top, F front-left, R front-right):',
-        '- U (top diamond): furthest corner = U[0] (B-L), left corner = U[6] (F-L), right corner = U[2] (B-R), closest corner touching F & R = U[8]. Row 2 [6,7,8] touches F top [0,1,2]; Col 2 [2,5,8] touches R top [0,1,2] (U[8]=R[0], U[5]=R[1], U[2]=R[2]).',
-        '- F (front-left face): row 0 [0,1,2] touches U ([6,7,8]), row 2 [6,7,8] is bottom (D), col 2 [2,5,8] touches R left [0,3,6].',
-        '- R (front-right face): row 0 [0,1,2] touches U ([8,5,2]), row 2 [6,7,8] is bottom (D), col 0 [0,3,6] touches F right [2,5,8].'
+        '{U, F, R} photo (U top, F front-left, R front-right):',
+        '- U (diamond): far=U[0], left=U[6], right=U[2], closest=U[8]. Row 2 [6,7,8] touches F top [0,1,2]; Col 2 [2,5,8] touches R top [0,1,2] (U[8]=R[0], U[5]=R[1], U[2]=R[2]).',
+        '- F (front-left): r0 touches U [6,7,8], c2 touches R left [0,3,6].',
+        '- R (front-right): r0 touches U [8,5,2], c0 touches F right [2,5,8].'
       );
     } else if (hasFaceSet(item.requestedFaces, ['D', 'L', 'B']) && !addedDLB) {
       addedDLB = true;
@@ -176,19 +194,19 @@ function buildCombinedCubePrompt(images: PreparedCubeImage[], uniqueFaces: strin
       coveredStandard.add('B');
       lines.push(
         '',
-        'For the {D, L, B} opposite-corner photo (cube flipped upside-down: D on top, L front-left, B front-right):',
-        '- IMPORTANT: Because D is on top, both L and B appear UPSIDE-DOWN compared to standard U-up orientation. Map visual photo rows to standard indices as follows:',
-        '  * L (front-left face in photo, center L[4]=O): photo TOP row (touching D) left-to-right = standard indices [8, 7, 6]; photo MIDDLE row = [5, 4, 3]; photo BOTTOM row (touching U) = [2, 1, 0].',
-        '  * B (front-right face in photo, center B[4]=B): photo TOP row (touching D) left-to-right = standard indices [8, 7, 6]; photo MIDDLE row = [5, 4, 3]; photo BOTTOM row (touching U) = [2, 1, 0].',
-        '  * D (top diamond, center D[4]=Y): CLOSEST corner (touching L & B) = D[6]; LEFT corner (touching L & F) = D[0]; RIGHT corner (touching B & R) = D[8]; FURTHEST corner (touching F & R) = D[2]. So D edge touching L (left -> closest) = [0, 3, 6] matching L photo top row [8, 7, 6]; D edge touching B (closest -> right) = [6, 7, 8] matching B photo top row [8, 7, 6]. Return D in standard row-major order: row 0 [0,1,2] touches F, row 1 [3,4,5], row 2 [6,7,8] touches B.',
-        '- If the photo happens to hold the cube rotated differently (for example B on the left or U still up), identify each face by its center color and still return every face in its standard U-up row-major orientation (L: row 0=U, col 0=B, col 2=F; B: row 0=U, col 0=R, col 2=L; D: row 0=F, row 2=B, col 0=L, col 2=R).'
+        '{D, L, B} opposite-corner photo (D on top, L front-left, B front-right):',
+        '- CRITICAL: With D on top, L and B are UPSIDE-DOWN in the photo. Map visual rows left-to-right to standard indices:',
+        '  * L (front-left, center O): photo top row (touching D) = [8,7,6], mid = [5,4,3], bottom (touching U) = [2,1,0].',
+        '  * B (front-right, center B): photo top row (touching D) = [8,7,6], mid = [5,4,3], bottom (touching U) = [2,1,0].',
+        '  * D (top diamond, center Y): closest (touching L & B)=D[6], left (L & F)=D[0], right (B & R)=D[8], far (F & R)=D[2]. Edge touching L (left->closest)=[0,3,6]; edge touching B (closest->right)=[6,7,8]. Return D row-major: r0 [0,1,2] touches F, r2 [6,7,8] touches B.',
+        '- If held differently (e.g., B on left or U still up), identify faces by centers and still output standard U-up orientation (L: r0=U, c0=B, c2=F; B: r0=U, c0=R, c2=L; D: r0=F, r2=B, c0=L, c2=R).'
       );
     }
   }
 
   const remaining = uniqueFaces.filter((f) => !coveredStandard.has(f));
   if (remaining.length > 0) {
-    lines.push('', 'Additional face orientation rules (standard U-up row-major 0..8):');
+    lines.push('', 'Other faces (standard U-up 0..8):');
     for (const f of remaining) {
       if (STANDARD_FACE_ORIENTATION[f]) {
         lines.push(`- ${STANDARD_FACE_ORIENTATION[f]}`);
@@ -199,33 +217,23 @@ function buildCombinedCubePrompt(images: PreparedCubeImage[], uniqueFaces: strin
   if (uniqueFaces.length === 6) {
     lines.push(
       '',
-      'Cross-image consistency checks (all 6 faces visible across the photos):',
-      '- Use the same white-balance judgment across both photos to accurately distinguish W vs Y, R vs O, and G vs B.',
-      '- Total sticker counts across all 6 faces MUST be exactly 9 W, 9 Y, 9 G, 9 B, 9 R, and 9 O (54 stickers total).',
-      '- Adjacent cube corners must match: U[0]-L[0]-B[2], U[2]-R[2]-B[0], U[6]-F[0]-L[2], U[8]-F[2]-R[0], D[0]-L[8]-F[6], D[2]-F[8]-R[6], D[6]-L[6]-B[8], D[8]-B[6]-R[8].'
+      'Cross-checks (all 6 faces): keep consistent white-balance across both photos; totals MUST be 9 W, 9 Y, 9 G, 9 B, 9 R, 9 O (54 total); corners match: U[0]-L[0]-B[2], U[2]-R[2]-B[0], U[6]-F[0]-L[2], U[8]-F[2]-R[0], D[0]-L[8]-F[6], D[2]-F[8]-R[6], D[6]-L[6]-B[8], D[8]-B[6]-R[8].'
     );
   } else if (images.length > 1) {
-    lines.push(
-      '',
-      'Cross-image consistency: keep white-balance consistent across both photos to distinguish W vs Y, R vs O, and G vs B, and make sure shared edges/corners agree.'
-    );
+    lines.push('', 'Keep white-balance consistent across both photos and verify shared edges/corners match.');
   }
-
-  const templateObj = uniqueFaces
-    .map((f) => `"${f}": ["W","W","W","W","W","W","W","W","W"]`)
-    .join(', ');
 
   lines.push(
     '',
-    `Return ONLY valid raw JSON (no markdown fences, no commentary) matching this exact structure and keys, with EXACTLY 9 single-letter color codes per face:`,
-    `{"faces": {${templateObj}}, "notes": ""}`
+    'Return ONLY raw JSON (no markdown ``` fences, no text before/after) with EXACTLY 9 single-letter codes per face:',
+    `{"faces": {${buildFaceTemplate(uniqueFaces)}}, "notes": ""}`
   );
 
   return lines.join('\n');
 }
 
 const SYSTEM_PROMPT =
-  "You are a precision 3D Rubik's cube computer vision parser. Carefully distinguish Orange (O) vs Red (R), White (W) vs Yellow (Y), and Green (G) vs Blue (B) across shadows and reflections. Verify face orientation using center stickers and shared edges/corners. Always output strict raw JSON with exactly 9 single-letter codes per requested face.";
+  "You are a precise 3D Rubik's cube sticker color parser. Ignore glare, shadows, and background surfaces; distinguish O vs R, W vs Y, and G vs B carefully. Always verify face orientation using center stickers and shared edges/corners. Respond with strict raw JSON only (9 single-letter codes per requested face).";
 
 function extractJsonObject(raw: string): { faces?: Record<string, unknown[]>; notes?: string } {
   let cleaned = raw.trim();
@@ -473,7 +481,7 @@ async function analyzeWithAnthropic(
     const promptText =
       attempt === 0
         ? basePrompt
-        : `${basePrompt}\nCRITICAL: Your previous output did not contain exactly 9 valid color codes for every requested face in [${uniqueFaces.join(', ')}]. Output ONLY raw JSON with {"faces": {${uniqueFaces.map((f) => `"${f}": ["W","W","W","W","W","W","W","W","W"]`).join(', ')}}, "notes": ""}. Every requested face key MUST be present with exactly 9 single-letter codes from W,Y,G,B,R,O.`;
+        : `${basePrompt}\nCRITICAL: Your previous output did not contain exactly 9 valid color codes for every requested face in [${uniqueFaces.join(', ')}]. Output ONLY raw JSON with {"faces": {${buildFaceTemplate(uniqueFaces)}}, "notes": ""}. Every requested face key MUST be present with exactly 9 single-letter codes from W,Y,G,B,R,O.`;
 
     const contentBlocks: Array<
       | { type: 'text'; text: string }
@@ -504,7 +512,7 @@ async function analyzeWithAnthropic(
       },
       body: JSON.stringify({
         model,
-        max_tokens: 1536,
+        max_tokens: 2048,
         system: SYSTEM_PROMPT,
         messages: [
           {
@@ -523,11 +531,28 @@ async function analyzeWithAnthropic(
     }
 
     const data = (await res.json()) as {
+      stop_reason?: string;
       content?: Array<{ type?: string; text?: string }>;
     };
-    const text = data?.content?.find((b) => b.type === 'text' && typeof b.text === 'string')?.text;
+    const text = (data?.content || [])
+      .filter((b) => b.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text)
+      .join('\n')
+      .trim();
     if (!text) {
-      lastErr = new Error('Anthropic nije vratio tekstualni odgovor.');
+      const stopReason =
+        typeof data?.stop_reason === 'string'
+          ? data.stop_reason.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 30) || 'nepoznat'
+          : 'nepoznat';
+      const blockTypes =
+        Array.isArray(data?.content) && data.content.length > 0
+          ? data.content
+              .map((b) => String(b?.type || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24))
+              .join(',')
+          : 'prazno';
+      lastErr = new Error(
+        `Anthropic nije vratio tekstualni odgovor (stop_reason: ${stopReason}, blokovi: ${blockTypes}).`
+      );
       continue;
     }
     try {
