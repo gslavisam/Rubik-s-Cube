@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'chronocube-v1';
+const CACHE_VERSION = 'chronocube-v2';
 const APP_SHELL_ASSETS = [
   '/',
   '/index.html',
